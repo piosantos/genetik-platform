@@ -1,63 +1,129 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
-import { analyze, normalize } from '@/core/genetik-engine';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import {
+  MAX_DNA_LENGTH,
+  analyze,
+  normalize,
+  sanitizeDnaInput,
+} from '@/core/genetik-engine';
+import {
+  EngineStatus,
+  ScenarioGoal,
+  ScenarioGoalType,
+  evaluateGoal,
+} from '@/core/goal-evaluator';
 
-export type GoalType = 'Silent' | 'Missense' | 'Nonsense' | 'Frameshift' | 'None';
-export type GameStatus = 'IDLE' | 'VICTORY' | 'FAIL_FRAMESHIFT' | 'TRY_AGAIN';
+export type { EngineStatus, ScenarioGoal, ScenarioGoalType };
 
 interface BioEngineProps {
-    initialDna: string;
-    wildTypeDna: string;
-    goalType: GoalType;
-    onVictory?: (data: { finalDna: string; goalType: GoalType }) => void;
+  scenarioId: string;
+  initialDna: string;
+  wildTypeDna: string;
+  goal: ScenarioGoal;
+  onVictory?: (data: { finalDna: string; goalType: ScenarioGoalType }) => void;
 }
 
-export function useBioEngine({ initialDna, wildTypeDna, goalType, onVictory }: BioEngineProps) {
-    const [dna, setDna] = useState(initialDna);
-    const hasVictoryTriggered = useRef(false);
+const DEBOUNCE_THRESHOLD = 300;
+const DEBOUNCE_MS = 150;
 
-    const analysis = useMemo(() => {
-        return analyze(wildTypeDna, dna);
-    }, [dna, wildTypeDna]);
+export function useBioEngine({
+  scenarioId,
+  initialDna,
+  wildTypeDna,
+  goal,
+  onVictory,
+}: BioEngineProps) {
+  const [activeScenarioId, setActiveScenarioId] = useState(scenarioId);
+  const [dna, setDnaState] = useState(initialDna);
+  const [debouncedDna, setDebouncedDna] = useState(initialDna);
+  const [wasTruncated, setWasTruncated] = useState(false);
+  const [convertedUracilCount, setConvertedUracilCount] = useState(0);
 
-    const status = useMemo((): GameStatus => {
-        // 0. If no change, Idle
-        if (normalize(dna) === normalize(wildTypeDna)) return 'IDLE';
+  const hasVictoryTriggered = useRef(false);
+  const onVictoryRef = useRef(onVictory);
+  onVictoryRef.current = onVictory;
 
-        const { isFrameshift, events } = analysis;
-        const hasSilent = events.some(e => e.type === 'Silent');
-        const hasMissense = events.some(e => e.type === 'Missense');
-        const hasNonsense = events.some(e => e.type === 'Nonsense');
+  // Reset state when switching scenarios or initial sequence
+  useEffect(() => {
+    setActiveScenarioId(scenarioId);
+    setDnaState(initialDna);
+    setDebouncedDna(initialDna);
+    setWasTruncated(false);
+    setConvertedUracilCount(0);
+    hasVictoryTriggered.current = false;
+  }, [scenarioId, initialDna]);
 
-        // 1. Check Frameshift Fail (if not the goal)
-        if (isFrameshift && goalType !== 'Frameshift') return 'FAIL_FRAMESHIFT';
+  // Debounce analysis only for large sequences (> 300 chars)
+  useEffect(() => {
+    if (dna.length <= DEBOUNCE_THRESHOLD) {
+      setDebouncedDna(dna);
+      return;
+    }
 
-        // 2. Victory Conditions (Strict)
-        if (goalType === 'Frameshift' && isFrameshift) return 'VICTORY';
-        if (goalType === 'Silent' && hasSilent && !hasMissense && !hasNonsense && !isFrameshift) return 'VICTORY';
-        if (goalType === 'Missense' && hasMissense && !hasNonsense && !isFrameshift) return 'VICTORY';
-        if (goalType === 'Nonsense' && hasNonsense && !isFrameshift) return 'VICTORY';
+    const timer = setTimeout(() => {
+      setDebouncedDna(dna);
+    }, DEBOUNCE_MS);
 
-        // 3. Fallback
-        return 'TRY_AGAIN';
-    }, [dna, wildTypeDna, analysis, goalType]);
+    return () => clearTimeout(timer);
+  }, [dna]);
 
-    // Victory Latch
-    useEffect(() => {
-        if (status === 'VICTORY' && !hasVictoryTriggered.current) {
-            hasVictoryTriggered.current = true;
-            if (onVictory) {
-                onVictory({ finalDna: dna, goalType });
-            }
-        } else if (status !== 'VICTORY') {
-            // Reset if user keeps editing and breaks victory (optional, but good for replay)
-            // For this build, we latch ONCE per session to prevent duplicate wins
-        }
-    }, [status, dna, goalType, onVictory]);
+  const setDna = useCallback((raw: string) => {
+    const sanitized = sanitizeDnaInput(raw, {
+      convertUtoT: false,
+      maxLength: MAX_DNA_LENGTH,
+    });
+    setDnaState(sanitized.dna);
+    setWasTruncated(sanitized.wasTruncated);
+    setConvertedUracilCount(sanitized.convertedUracilCount);
+  }, []);
 
-    return {
-        dna,
-        setDna,
-        analysis,
-        status
-    };
+  const resetDna = useCallback(() => {
+    setDnaState(wildTypeDna);
+    setDebouncedDna(wildTypeDna);
+    setWasTruncated(false);
+    setConvertedUracilCount(0);
+    hasVictoryTriggered.current = false;
+  }, [wildTypeDna]);
+
+  const resetVictoryLatch = useCallback(() => {
+    hasVictoryTriggered.current = false;
+  }, []);
+
+  const isScenarioSwitching = scenarioId !== activeScenarioId;
+  const effectiveDna = isScenarioSwitching ? initialDna : debouncedDna;
+
+  const analysis = useMemo(() => {
+    return analyze(wildTypeDna, effectiveDna);
+  }, [wildTypeDna, effectiveDna]);
+
+  const goalEvaluation = useMemo(() => {
+    return evaluateGoal(wildTypeDna, effectiveDna, goal, analysis);
+  }, [wildTypeDna, effectiveDna, goal, analysis]);
+
+  const status: EngineStatus = goalEvaluation.status;
+  const goalReason = goalEvaluation.reason;
+
+  // Victory Latch (fires once per session until resetDna or resetVictoryLatch)
+  useEffect(() => {
+    if (isScenarioSwitching) return;
+    if (status === 'VICTORY' && !hasVictoryTriggered.current) {
+      hasVictoryTriggered.current = true;
+      onVictoryRef.current?.({
+        finalDna: normalize(effectiveDna),
+        goalType: goal.type,
+      });
+    }
+  }, [isScenarioSwitching, status, effectiveDna, goal.type]);
+
+  return {
+    dna,
+    setDna,
+    resetDna,
+    resetVictoryLatch,
+    analysis,
+    goalEvaluation,
+    status,
+    goalReason,
+    wasTruncated,
+    convertedUracilCount,
+  };
 }

@@ -1,34 +1,51 @@
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { ArrowLeft } from 'lucide-react';
 import { LabWrapper } from '@/components/lab/LabWrapper';
+import { SCENARIOS, getScenarioById } from '@/data/scenarios';
+import { APP_VERSION } from '@/lib/version';
 
-// Local scenario catalog - expand this with additional scenarios as needed
-async function getScenario(id: string) {
-    return {
-        id,
-        title: 'Case Study: Sickle Cell Anemia',
-        wildTypeDna: 'ATGGTGCACCTGACTCCTGAGGAGAAGTCTGCCGTTACTGCCCTGTGGGGCAAGGTGAACGTGGATGAAGTTGGTGGTGAGGCCCTGGGCAGG',
-        goalType: 'Missense',
-        popups: {},
-        description: 'Investigate the HBB gene. Introduce a single point mutation to simulate the sickle cell phenotype.'
-    };
+export function generateStaticParams() {
+  return SCENARIOS.map((scenario) => ({ id: scenario.id }));
 }
 
 export default async function LabPage({ params }: { params: { id: string } }) {
-    const scenario = await getScenario(params.id);
+  if (params.id === 'sickle-cell-demo') {
+    redirect('/lab/sickle-cell-hbb');
+  }
 
-    return (
-        <main className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans">
-            <div className="max-w-7xl mx-auto">
-                <header className="mb-8 flex items-center justify-between">
-                    <div className="text-xl font-bold bg-gradient-to-r from-emerald-600 to-teal-500 bg-clip-text text-transparent">
-                        Genetik Platform <span className="text-xs text-emerald-400 font-bold ml-1">v2.4 Diamond</span>
-                    </div>
-                    <div className="text-sm text-slate-500">
-                        Session ID: {params.id.slice(0, 8)}...
-                    </div>
-                </header>
+  const scenario = getScenarioById(params.id);
+  if (!scenario) {
+    notFound();
+  }
 
-                <LabWrapper scenario={scenario} />
+  return (
+    <main className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans">
+      <div className="max-w-7xl mx-auto">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-emerald-600 transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              All Scenarios
+            </Link>
+            <div className="text-xl font-bold bg-gradient-to-r from-emerald-600 to-teal-500 bg-clip-text text-transparent">
+              Genetik Platform{' '}
+              <span className="text-xs text-emerald-500 font-bold ml-1">
+                {APP_VERSION}
+              </span>
             </div>
-        </main>
-    );
+          </div>
+
+          <div className="inline-flex items-center gap-2 text-xs font-mono font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+            Gene: {scenario.geneSymbol}
+          </div>
+        </header>
+
+        <LabWrapper key={scenario.id} scenario={scenario} />
+      </div>
+    </main>
+  );
 }
