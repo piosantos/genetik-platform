@@ -37,17 +37,26 @@ export function useBioEngine({
   const [debouncedDna, setDebouncedDna] = useState(initialDna);
   const [wasTruncated, setWasTruncated] = useState(false);
 
+  const [trackedKey, setTrackedKey] = useState(`${scenarioId}:${initialDna}`);
   const hasVictoryTriggered = useRef(false);
   const lastRecordedVictoryDnaRef = useRef<string | null>(null);
   const onVictoryRef = useRef(onVictory);
-  onVictoryRef.current = onVictory;
+
+  useEffect(() => {
+    onVictoryRef.current = onVictory;
+  }, [onVictory]);
 
   // Reset state when switching scenarios or initial sequence
-  useEffect(() => {
+  const currentKey = `${scenarioId}:${initialDna}`;
+  if (currentKey !== trackedKey) {
+    setTrackedKey(currentKey);
     setActiveScenarioId(scenarioId);
     setDnaState(initialDna);
     setDebouncedDna(initialDna);
     setWasTruncated(false);
+  }
+
+  useEffect(() => {
     hasVictoryTriggered.current = false;
     lastRecordedVictoryDnaRef.current = null;
   }, [scenarioId, initialDna]);
@@ -55,7 +64,6 @@ export function useBioEngine({
   // Debounce analysis only for large sequences (> 300 chars)
   useEffect(() => {
     if (dna.length <= DEBOUNCE_THRESHOLD) {
-      setDebouncedDna(dna);
       return;
     }
 
@@ -88,8 +96,15 @@ export function useBioEngine({
   }, []);
 
   const isScenarioSwitching = scenarioId !== activeScenarioId;
-  const isAnalyzing = !isScenarioSwitching && dna !== debouncedDna;
-  const effectiveDna = isScenarioSwitching ? initialDna : debouncedDna;
+  const isAnalyzing =
+    !isScenarioSwitching &&
+    dna.length > DEBOUNCE_THRESHOLD &&
+    dna !== debouncedDna;
+  const effectiveDna = isScenarioSwitching
+    ? initialDna
+    : dna.length <= DEBOUNCE_THRESHOLD
+      ? dna
+      : debouncedDna;
 
   const analysis = useMemo(() => {
     return analyze(wildTypeDna, effectiveDna);

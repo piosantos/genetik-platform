@@ -145,9 +145,21 @@ export function useLocalProgress(scenarioId: string) {
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   const [isSessionOnly, setIsSessionOnly] = useState(false);
 
+  const [trackedScenarioId, setTrackedScenarioId] = useState(scenarioId);
+  if (scenarioId !== trackedScenarioId) {
+    setTrackedScenarioId(scenarioId);
+    setLoaded(false);
+    setStorageError(null);
+    setStorageNotice(null);
+    setIsSessionOnly(false);
+  }
+
   const mountedRef = useRef(true);
   const activeScenarioRef = useRef(scenarioId);
-  activeScenarioRef.current = scenarioId;
+
+  useEffect(() => {
+    activeScenarioRef.current = scenarioId;
+  }, [scenarioId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -158,15 +170,16 @@ export function useLocalProgress(scenarioId: string) {
 
   useEffect(() => {
     let active = true;
-    setLoaded(false);
-    setStorageError(null);
-    setStorageNotice(null);
-    setIsSessionOnly(false);
 
     if (!SCENARIO_ID_PATTERN.test(scenarioId)) {
-      setProgress(null);
-      setLoaded(true);
-      return;
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setProgress(null);
+        setLoaded(true);
+      });
+      return () => {
+        active = false;
+      };
     }
 
     const key = getStorageKey(scenarioId);

@@ -10,12 +10,13 @@ export function generateStaticParams() {
   return SCENARIOS.map((scenario) => ({ id: scenario.id }));
 }
 
-export function generateMetadata({
+export async function generateMetadata({
   params,
 }: {
-  params: { id: string };
-}): Metadata {
-  const scenario = getScenarioById(params.id);
+  params: Promise<{ id: string }>;
+}): Promise<Metadata> {
+  const { id } = await params;
+  const scenario = getScenarioById(id);
   if (!scenario) {
     return {
       title: 'Scenario Not Found | Genetik Platform',
@@ -29,8 +30,13 @@ export function generateMetadata({
   };
 }
 
-export default async function LabPage({ params }: { params: { id: string } }) {
-  const scenario = getScenarioById(params.id);
+export default async function LabPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const scenario = getScenarioById(id);
   if (!scenario) {
     notFound();
   }

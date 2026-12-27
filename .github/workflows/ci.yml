@@ -14,10 +14,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: '.nvmrc'
           cache: npm
 
       - name: Install dependencies
@@ -53,29 +53,35 @@ jobs:
           test -s out/_headers
           test -s out/_redirects
           test -f out/sw.js
-          compgen -G "out/workbox-*.js" > /dev/null
+          if compgen -G "out/workbox-*.js" > /dev/null; then
+            echo "Unexpected legacy workbox file found in out/"
+            exit 1
+          fi
+          find out/_next/static -name '*.css' -size +0c | grep -q .
           node -e '
             const fs = require("fs");
             const path = require("path");
             const outDir = path.resolve("out");
             const sw = fs.readFileSync(path.join(outDir, "sw.js"), "utf8");
-            const urls = new Set();
-            const re = /url:\s*"([^"]+)"/g;
-            let m;
-            while ((m = re.exec(sw)) !== null) urls.add(m[1]);
+            const match = sw.match(/const PRECACHE_URLS = (\[[\s\S]*?\]);/);
+            if (!match) {
+              console.error("Could not find PRECACHE_URLS array in out/sw.js");
+              process.exit(1);
+            }
+            const urls = JSON.parse(match[1]);
             const missing = [];
             for (const rawUrl of urls) {
-              const clean = rawUrl.split("?")[0].split("#")[0];
-              let rel = clean.replace(/^\/+/, "");
-              if (rel === "") rel = "index.html";
-              const decoded = decodeURIComponent(rel);
-              const ok =
-                fs.existsSync(path.join(outDir, decoded)) ||
-                fs.existsSync(path.join(outDir, decoded + ".html")) ||
-                fs.existsSync(path.join(outDir, decoded, "index.html"));
-              if (!ok) missing.push(rawUrl);
+              let target;
+              if (rawUrl === "/") {
+                target = path.join(outDir, "index.html");
+              } else if (/^\/lab\/[^/.]+$/.test(rawUrl)) {
+                target = path.join(outDir, rawUrl.slice(1) + ".html");
+              } else {
+                target = path.join(outDir, decodeURIComponent(rawUrl.replace(/^\/+/, "")));
+              }
+              if (!fs.existsSync(target)) missing.push(rawUrl);
             }
-            console.log(`Precache audit: ${urls.size - missing.length}/${urls.size} verified, ${missing.length} missing`);
+            console.log(`Precache audit: ${urls.length - missing.length}/${urls.length} verified, ${missing.length} missing`);
             if (missing.length > 0) {
               console.error("Missing precache URLs:", missing);
               process.exit(1);
