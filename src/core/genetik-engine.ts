@@ -32,17 +32,18 @@ export type MutationType =
   | 'Frameshift';
 
 export type MutationEvent = {
-  index: number;                 // 0-based codon index (legacy compatibility)
-  codonIndex1Based: number;      // 1-based biological codon index
-  nucleotideIndex1Based: number; // 1-based nucleotide position in wild-type coding strand
+  index: number;                      // 0-based wild-type codon index (legacy compatibility)
+  codonIndex1Based: number;           // 1-based wild-type biological codon index
+  mutCodonIndex1Based: number | null; // 1-based mutant chain codon index (null for InFrameDeletion)
+  nucleotideIndex1Based: number;      // 1-based nucleotide position in wild-type coding strand
   type: MutationType;
   wtCodon: string;
   mutCodon: string;
-  wtAA: string;                  // 1-letter code or 'GAP'
-  mutAA: string;                 // 1-letter code or 'GAP'
+  wtAA: string;                       // 1-letter code or 'GAP'
+  mutAA: string;                      // 1-letter code or 'GAP'
   wtCode3?: string;
   mutCode3?: string;
-  polarityShift?: string;        // e.g. 'acidic -> nonpolar' when chemicalClass changes
+  polarityShift?: string;             // e.g. 'acidic -> nonpolar' when chemicalClass changes
 };
 
 export interface SanitizeDnaOptions {
@@ -59,7 +60,10 @@ export interface SanitizeDnaResult {
 export interface AnalysisResult {
   isValidInput: boolean;
   isFrameshift: boolean;
+  isApproximateAlignment: boolean;
   firstFrameshiftNucleotideIndex1Based: number | null;
+  firstFrameshiftMutNucleotideIndex1Based: number | null;
+  postStopMutationCount: number;
   events: MutationEvent[];
   wtChain: AminoAcid[];
   mutChain: AminoAcid[];
@@ -153,7 +157,8 @@ export function translate(dna: string): AminoAcid[] {
 function compareAlignedCodon(
   wtCodon: string,
   mutCodon: string,
-  wtCodonStart0Based: number
+  wtCodonStart0Based: number,
+  mutCodonIndex1Based: number
 ): { event: MutationEvent | null; mutTerminated: boolean } {
   const wtMeta = getCodonMeta(wtCodon);
   const mutMeta = getCodonMeta(mutCodon);
@@ -193,6 +198,7 @@ function compareAlignedCodon(
     event: {
       index: codonIndex0,
       codonIndex1Based: codonIndex0 + 1,
+      mutCodonIndex1Based,
       nucleotideIndex1Based,
       type,
       wtCodon,
@@ -226,7 +232,10 @@ export function analyze(wt: string, mut: string): AnalysisResult {
     return {
       isValidInput: false,
       isFrameshift: false,
+      isApproximateAlignment: false,
       firstFrameshiftNucleotideIndex1Based: null,
+      firstFrameshiftMutNucleotideIndex1Based: null,
+      postStopMutationCount: 0,
       events: [],
       wtChain: wtTranslation.chain,
       mutChain: mutTranslation.chain,
@@ -241,7 +250,10 @@ export function analyze(wt: string, mut: string): AnalysisResult {
     return {
       isValidInput: true,
       isFrameshift: false,
+      isApproximateAlignment: false,
       firstFrameshiftNucleotideIndex1Based: null,
+      firstFrameshiftMutNucleotideIndex1Based: null,
+      postStopMutationCount: 0,
       events: [],
       wtChain: wtTranslation.chain,
       mutChain: mutTranslation.chain,
@@ -256,9 +268,11 @@ export function analyze(wt: string, mut: string): AnalysisResult {
   // Rule 2: Frameshift
   if (alignment.isFrameshift) {
     const fsNt1Based = alignment.firstFrameshiftNucleotideIndex1Based ?? 1;
+    const fsMutNt1Based = alignment.firstFrameshiftMutNucleotideIndex1Based ?? fsNt1Based;
     const fsCodonIdx0 = Math.floor((fsNt1Based - 1) / 3);
+    const fsMutCodonIdx0 = Math.floor((fsMutNt1Based - 1) / 3);
     const wtCodon = wtClean.slice(fsCodonIdx0 * 3, fsCodonIdx0 * 3 + 3);
-    const mutCodon = mutClean.slice(fsCodonIdx0 * 3, fsCodonIdx0 * 3 + 3);
+    const mutCodon = mutClean.slice(fsMutCodonIdx0 * 3, fsMutCodonIdx0 * 3 + 3);
     const wtMeta = wtCodon.length === 3 ? getCodonMeta(wtCodon) : undefined;
     const mutMeta = mutCodon.length === 3 ? getCodonMeta(mutCodon) : undefined;
 
@@ -266,6 +280,7 @@ export function analyze(wt: string, mut: string): AnalysisResult {
       {
         index: fsCodonIdx0,
         codonIndex1Based: fsCodonIdx0 + 1,
+        mutCodonIndex1Based: fsMutCodonIdx0 + 1,
         nucleotideIndex1Based: fsNt1Based,
         type: 'Frameshift',
         wtCodon: wtCodon.length === 3 ? wtCodon : '---',
@@ -280,11 +295,13 @@ export function analyze(wt: string, mut: string): AnalysisResult {
     // If the shifted reading frame hits a premature stop codon, report it
     if (mutTranslation.terminatedByStop && mutTranslation.chain.length > 0) {
       const stopAA = mutTranslation.chain[mutTranslation.chain.length - 1];
-      const wtAtStop = wtTranslation.chain[stopAA.index];
-      if (stopAA.index >= fsCodonIdx0 && wtAtStop?.code !== '_') {
+      const hasUpstreamShift = fsMutNt1Based !== fsNt1Based;
+      const wtAtStop = hasUpstreamShift ? undefined : wtTranslation.chain[stopAA.index];
+      if (stopAA.index >= fsMutCodonIdx0 && wtAtStop?.code !== '_') {
         events.push({
           index: stopAA.index,
           codonIndex1Based: stopAA.codonIndex1Based,
+          mutCodonIndex1Based: stopAA.codonIndex1Based,
           nucleotideIndex1Based: stopAA.index * 3 + 1,
           type: 'Nonsense',
           wtCodon: wtAtStop?.codon ?? '---',
@@ -300,7 +317,10 @@ export function analyze(wt: string, mut: string): AnalysisResult {
     return {
       isValidInput: true,
       isFrameshift: true,
+      isApproximateAlignment: alignment.isApproximateAlignment,
       firstFrameshiftNucleotideIndex1Based: fsNt1Based,
+      firstFrameshiftMutNucleotideIndex1Based: fsMutNt1Based,
+      postStopMutationCount: 0,
       events,
       wtChain: wtTranslation.chain,
       mutChain: mutTranslation.chain,
@@ -312,6 +332,7 @@ export function analyze(wt: string, mut: string): AnalysisResult {
 
   // Rule 3 & 4: In-frame indels and/or substitutions along aligned codons
   const events: MutationEvent[] = [];
+  let postStopMutationCount = 0;
 
   if (alignment.indels.length === 0) {
     // Pure substitution walk (no indels)
@@ -319,17 +340,36 @@ export function analyze(wt: string, mut: string): AnalysisResult {
       Math.floor(wtClean.length / 3),
       Math.floor(mutClean.length / 3)
     );
+    let mutTerminated = false;
+
     for (let i = 0; i < completeCodons; i++) {
       const wtStart = i * 3;
       const wtCodon = wtClean.slice(wtStart, wtStart + 3);
       const mutCodon = mutClean.slice(wtStart, wtStart + 3);
-      const { event, mutTerminated } = compareAlignedCodon(wtCodon, mutCodon, wtStart);
-      if (event) {
-        events.push(event);
+
+      if (!mutTerminated) {
+        const { event, mutTerminated: stopped } = compareAlignedCodon(
+          wtCodon,
+          mutCodon,
+          wtStart,
+          i + 1
+        );
+        if (event) {
+          events.push(event);
+        }
+        if (stopped) {
+          mutTerminated = true;
+        }
+      } else if (wtCodon !== mutCodon) {
+        postStopMutationCount++;
       }
-      if (mutTerminated) {
-        break;
-      }
+    }
+
+    if (
+      mutTerminated &&
+      wtClean.slice(completeCodons * 3) !== mutClean.slice(completeCodons * 3)
+    ) {
+      postStopMutationCount++;
     }
   } else {
     // Synchronized codon-block walk over alignedWt / alignedMut
@@ -337,7 +377,9 @@ export function analyze(wt: string, mut: string): AnalysisResult {
     let wtBuf = '';
     let mutBuf = '';
     let wtPos = 0;
+    let mutPos = 0;
     let blockWtStart = 0;
+    let blockMutStart = 0;
     let mutTerminated = false;
 
     for (let k = 0; k < alignedWt.length; k++) {
@@ -349,6 +391,7 @@ export function analyze(wt: string, mut: string): AnalysisResult {
       }
       if (mc !== '-') {
         mutBuf += mc;
+        mutPos++;
       }
 
       if (
@@ -358,6 +401,7 @@ export function analyze(wt: string, mut: string): AnalysisResult {
       ) {
         const wtCodons = splitIntoCodons(wtBuf);
         const mutCodons = splitIntoCodons(mutBuf);
+        const blockMutCodonStart1Based = Math.floor(blockMutStart / 3) + 1;
 
         // Trim identical prefix codons
         let prefix = 0;
@@ -366,15 +410,10 @@ export function analyze(wt: string, mut: string): AnalysisResult {
           prefix < mutCodons.length &&
           wtCodons[prefix] === mutCodons[prefix]
         ) {
-          if (getCodonMeta(mutCodons[prefix]).code1 === '_') {
+          if (!mutTerminated && getCodonMeta(mutCodons[prefix]).code1 === '_') {
             mutTerminated = true;
-            break;
           }
           prefix++;
-        }
-
-        if (mutTerminated) {
-          break;
         }
 
         // Trim identical suffix codons
@@ -392,99 +431,111 @@ export function analyze(wt: string, mut: string): AnalysisResult {
         const wtRem = wtCodons.slice(prefix, wtEnd);
         const mutRem = mutCodons.slice(prefix, mutEnd);
         const remWtStart = blockWtStart + prefix * 3;
+        const remMutCodonStart1Based = blockMutCodonStart1Based + prefix;
 
         // Compare paired codons in the remaining middle
         const pairedCount = Math.min(wtRem.length, mutRem.length);
         for (let p = 0; p < pairedCount; p++) {
-          const { event, mutTerminated: stopped } = compareAlignedCodon(
-            wtRem[p],
-            mutRem[p],
-            remWtStart + p * 3
-          );
-          if (event) {
-            events.push(event);
+          if (!mutTerminated) {
+            const { event, mutTerminated: stopped } = compareAlignedCodon(
+              wtRem[p],
+              mutRem[p],
+              remWtStart + p * 3,
+              remMutCodonStart1Based + p
+            );
+            if (event) {
+              events.push(event);
+            }
+            if (stopped) {
+              mutTerminated = true;
+            }
+          } else if (wtRem[p] !== mutRem[p]) {
+            postStopMutationCount++;
           }
-          if (stopped) {
-            mutTerminated = true;
-            break;
-          }
-        }
-
-        if (mutTerminated) {
-          break;
         }
 
         // Extra wild-type codons -> InFrameDeletion
         for (let d = pairedCount; d < wtRem.length; d++) {
-          const wtCodon = wtRem[d];
-          const wtMeta = getCodonMeta(wtCodon);
-          const delWtStart = remWtStart + d * 3;
-          const codonIdx0 = Math.floor(delWtStart / 3);
-          events.push({
-            index: codonIdx0,
-            codonIndex1Based: codonIdx0 + 1,
-            nucleotideIndex1Based: delWtStart + 1,
-            type: 'InFrameDeletion',
-            wtCodon,
-            mutCodon: '---',
-            wtAA: wtMeta.code1,
-            mutAA: 'GAP',
-            wtCode3: wtMeta.code3,
-            mutCode3: 'GAP',
-          });
+          if (!mutTerminated) {
+            const wtCodon = wtRem[d];
+            const wtMeta = getCodonMeta(wtCodon);
+            const delWtStart = remWtStart + d * 3;
+            const codonIdx0 = Math.floor(delWtStart / 3);
+            events.push({
+              index: codonIdx0,
+              codonIndex1Based: codonIdx0 + 1,
+              mutCodonIndex1Based: null,
+              nucleotideIndex1Based: delWtStart + 1,
+              type: 'InFrameDeletion',
+              wtCodon,
+              mutCodon: '---',
+              wtAA: wtMeta.code1,
+              mutAA: 'GAP',
+              wtCode3: wtMeta.code3,
+              mutCode3: 'GAP',
+            });
+          } else {
+            postStopMutationCount++;
+          }
         }
 
         // Extra mutant codons -> InFrameInsertion
         for (let ins = pairedCount; ins < mutRem.length; ins++) {
-          const mutCodon = mutRem[ins];
-          const mutMeta = getCodonMeta(mutCodon);
-          const insWtAnchor = remWtStart + pairedCount * 3;
-          const codonIdx0 = Math.floor(insWtAnchor / 3);
-          events.push({
-            index: codonIdx0,
-            codonIndex1Based: codonIdx0 + 1,
-            nucleotideIndex1Based: insWtAnchor + 1,
-            type: 'InFrameInsertion',
-            wtCodon: '---',
-            mutCodon,
-            wtAA: 'GAP',
-            mutAA: mutMeta.code1,
-            wtCode3: 'GAP',
-            mutCode3: mutMeta.code3,
-          });
-          if (mutMeta.code1 === '_') {
-            mutTerminated = true;
-            break;
+          if (!mutTerminated) {
+            const mutCodon = mutRem[ins];
+            const mutMeta = getCodonMeta(mutCodon);
+            const insWtAnchor = remWtStart + pairedCount * 3;
+            const codonIdx0 = Math.floor(insWtAnchor / 3);
+            events.push({
+              index: codonIdx0,
+              codonIndex1Based: codonIdx0 + 1,
+              mutCodonIndex1Based: remMutCodonStart1Based + ins,
+              nucleotideIndex1Based: insWtAnchor + 1,
+              type: 'InFrameInsertion',
+              wtCodon: '---',
+              mutCodon,
+              wtAA: 'GAP',
+              mutAA: mutMeta.code1,
+              wtCode3: 'GAP',
+              mutCode3: mutMeta.code3,
+            });
+            if (mutMeta.code1 === '_') {
+              mutTerminated = true;
+            }
+          } else {
+            postStopMutationCount++;
           }
-        }
-
-        if (mutTerminated) {
-          break;
         }
 
         // Check if any trimmed suffix codon terminates translation
-        for (let s = mutEnd; s < mutCodons.length; s++) {
-          if (getCodonMeta(mutCodons[s]).code1 === '_') {
-            mutTerminated = true;
-            break;
+        if (!mutTerminated) {
+          for (let s = mutEnd; s < mutCodons.length; s++) {
+            if (getCodonMeta(mutCodons[s]).code1 === '_') {
+              mutTerminated = true;
+              break;
+            }
           }
-        }
-
-        if (mutTerminated) {
-          break;
         }
 
         wtBuf = '';
         mutBuf = '';
         blockWtStart = wtPos;
+        blockMutStart = mutPos;
       }
+    }
+
+    if (mutTerminated && (wtBuf.length > 0 || mutBuf.length > 0) && wtBuf !== mutBuf) {
+      postStopMutationCount++;
     }
   }
 
   return {
     isValidInput: true,
     isFrameshift: false,
+    isApproximateAlignment: alignment.isApproximateAlignment,
     firstFrameshiftNucleotideIndex1Based: null,
+    firstFrameshiftMutNucleotideIndex1Based: null,
+    postStopMutationCount,
     events,
     wtChain: wtTranslation.chain,
     mutChain: mutTranslation.chain,

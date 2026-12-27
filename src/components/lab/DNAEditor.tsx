@@ -1,8 +1,8 @@
 'use client';
 
-import { useId } from 'react';
+import { ChangeEvent, useId, useMemo, useRef } from 'react';
 import { RotateCcw, AlertTriangle } from 'lucide-react';
-import { normalize } from '@/core/genetik-engine';
+import { MAX_DNA_LENGTH, normalize, sanitizeDnaInput } from '@/core/genetik-engine';
 import { cn } from '@/lib/utils';
 
 interface DNAEditorProps {
@@ -23,11 +23,29 @@ export function DNAEditor({
   className,
 }: DNAEditorProps) {
   const editorId = useId();
-  const normalizedCurrent = normalize(value);
-  const normalizedWildType = normalize(wildTypeDna);
-  const ntCount = normalizedCurrent.length;
+  const counterId = useId();
+  const validationId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const normalizedWildType = useMemo(() => normalize(wildTypeDna), [wildTypeDna]);
+  const ntCount = value.length;
   const codonCount = Math.floor(ntCount / 3);
-  const isWildType = normalizedCurrent === normalizedWildType;
+  const isWildType = value === normalizedWildType;
+  const isSubCodon = ntCount < 3;
+
+  const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    const rawValue = e.target.value;
+    const rawCaret = e.target.selectionStart ?? rawValue.length;
+    const nextCaret = sanitizeDnaInput(rawValue.slice(0, rawCaret), {
+      convertUtoT: false,
+      maxLength: MAX_DNA_LENGTH,
+    }).dna.length;
+
+    onChange(rawValue);
+    requestAnimationFrame(() => {
+      textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
 
   return (
     <div className={cn('flex flex-col gap-2', className)}>
@@ -40,7 +58,7 @@ export function DNAEditor({
         </label>
 
         <div className="flex items-center gap-3">
-          <span className="text-xs font-mono text-slate-500">
+          <span id={counterId} className="text-xs font-mono text-slate-500">
             {ntCount} nt · {codonCount} {codonCount === 1 ? 'codon' : 'codons'}
           </span>
           <button
@@ -65,10 +83,23 @@ export function DNAEditor({
         </div>
       )}
 
+      {isSubCodon && (
+        <p
+          id={validationId}
+          role="status"
+          className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2"
+        >
+          Enter at least 3 valid DNA nucleotides (A, T, C, G) to form 1 complete codon.
+        </p>
+      )}
+
       <textarea
+        ref={textareaRef}
         id={editorId}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={handleChange}
+        aria-invalid={isSubCodon}
+        aria-describedby={isSubCodon ? `${counterId} ${validationId}` : counterId}
         className="w-full flex-1 min-h-[240px] p-4 font-mono text-base md:text-lg leading-relaxed bg-slate-100 border-2 border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none resize-y shadow-inner break-all"
         spellCheck={false}
         autoComplete="off"

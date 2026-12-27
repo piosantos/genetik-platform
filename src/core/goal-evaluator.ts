@@ -84,21 +84,41 @@ export function evaluateGoal(
 
   const { events } = analysis;
 
-  // 5. Enforce maxMutationCount
+  // 5. Enforce maxMutationCount (including mutations downstream of a premature stop)
+  const totalMutationCount = events.length + analysis.postStopMutationCount;
   if (
     goal.maxMutationCount !== undefined &&
-    events.length > goal.maxMutationCount
+    totalMutationCount > goal.maxMutationCount
   ) {
     return {
       status: 'TRY_AGAIN',
       matched: false,
-      reason: `Expected at most ${goal.maxMutationCount} mutation(s), but detected ${events.length}.`,
+      reason:
+        analysis.postStopMutationCount > 0
+          ? `Expected at most ${goal.maxMutationCount} mutation(s), but detected ${totalMutationCount} (including ${analysis.postStopMutationCount} downstream of a stop codon).`
+          : `Expected at most ${goal.maxMutationCount} mutation(s), but detected ${totalMutationCount}.`,
     };
   }
 
   // 6. Enforce targetRules
   if (goal.targetRules && goal.targetRules.length > 0) {
     for (const rule of goal.targetRules) {
+      const expectedWt = rule.expectedWtCodon?.toUpperCase();
+      const expectedMut = rule.expectedMutCodon?.toUpperCase();
+      const expectedAA = rule.expectedMutAA?.toUpperCase();
+
+      const ruleSatisfied = events.some(
+        (e) =>
+          e.codonIndex1Based === rule.codonIndex1Based &&
+          (expectedWt === undefined || e.wtCodon === expectedWt) &&
+          (expectedMut === undefined || e.mutCodon === expectedMut) &&
+          (expectedAA === undefined || e.mutAA === expectedAA)
+      );
+
+      if (ruleSatisfied) {
+        continue;
+      }
+
       const matchingEvent = events.find(
         (e) => e.codonIndex1Based === rule.codonIndex1Based
       );
@@ -111,38 +131,35 @@ export function evaluateGoal(
         };
       }
 
-      if (
-        rule.expectedWtCodon !== undefined &&
-        matchingEvent.wtCodon !== rule.expectedWtCodon.toUpperCase()
-      ) {
+      if (expectedWt !== undefined && matchingEvent.wtCodon !== expectedWt) {
         return {
           status: 'TRY_AGAIN',
           matched: false,
-          reason: `Codon ${rule.codonIndex1Based} wild-type mismatch: expected ${rule.expectedWtCodon.toUpperCase()}, found ${matchingEvent.wtCodon}.`,
+          reason: `Codon ${rule.codonIndex1Based} wild-type mismatch: expected ${expectedWt}, found ${matchingEvent.wtCodon}.`,
         };
       }
 
-      if (
-        rule.expectedMutCodon !== undefined &&
-        matchingEvent.mutCodon !== rule.expectedMutCodon.toUpperCase()
-      ) {
+      if (expectedMut !== undefined && matchingEvent.mutCodon !== expectedMut) {
         return {
           status: 'TRY_AGAIN',
           matched: false,
-          reason: `Codon ${rule.codonIndex1Based} requires mutant codon ${rule.expectedMutCodon.toUpperCase()}, but found ${matchingEvent.mutCodon}.`,
+          reason: `Codon ${rule.codonIndex1Based} requires mutant codon ${expectedMut}, but found ${matchingEvent.mutCodon}.`,
         };
       }
 
-      if (
-        rule.expectedMutAA !== undefined &&
-        matchingEvent.mutAA !== rule.expectedMutAA.toUpperCase()
-      ) {
+      if (expectedAA !== undefined && matchingEvent.mutAA !== expectedAA) {
         return {
           status: 'TRY_AGAIN',
           matched: false,
-          reason: `Codon ${rule.codonIndex1Based} requires amino acid ${rule.expectedMutAA.toUpperCase()}, but produced ${matchingEvent.mutAA}.`,
+          reason: `Codon ${rule.codonIndex1Based} requires amino acid ${expectedAA}, but produced ${matchingEvent.mutAA}.`,
         };
       }
+
+      return {
+        status: 'TRY_AGAIN',
+        matched: false,
+        reason: `Codon ${rule.codonIndex1Based} did not satisfy all target rule constraints.`,
+      };
     }
   }
 

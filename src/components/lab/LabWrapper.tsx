@@ -20,6 +20,7 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
     loaded,
     storageError,
     storageNotice,
+    isSessionOnly,
     recordVictory,
     resetProgress,
   } = useLocalProgress(scenario.id);
@@ -35,6 +36,7 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
     status,
     goalReason,
     wasTruncated,
+    isAnalyzing,
   } = useBioEngine({
     scenarioId: scenario.id,
     initialDna: scenario.wildTypeDna,
@@ -49,7 +51,11 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
   });
 
   const mutatedCodons = useMemo(() => {
-    return new Set(analysis.events.map((e) => e.codonIndex1Based));
+    return new Set(
+      analysis.events
+        .map((e) => e.mutCodonIndex1Based)
+        .filter((idx): idx is number => idx !== null)
+    );
   }, [analysis.events]);
 
   const handleConfirmClearProgress = async () => {
@@ -80,6 +86,50 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
               </div>
             )}
 
+            <details className="rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-600">
+              <summary className="cursor-pointer select-none px-3 py-2 font-medium text-slate-700 hover:text-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-lg">
+                Reference provenance ({scenario.reference.transcriptAccession})
+              </summary>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 px-3 pb-3 pt-1 font-mono text-[11px] text-slate-600">
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">Transcript: </dt>
+                  <dd className="inline">{scenario.reference.transcriptAccession}</dd>
+                </div>
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">Protein: </dt>
+                  <dd className="inline">{scenario.reference.proteinAccession}</dd>
+                </div>
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">Assembly: </dt>
+                  <dd className="inline">{scenario.reference.assembly}</dd>
+                </div>
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">Genomic: </dt>
+                  <dd className="inline">{scenario.reference.genomicAccession}</dd>
+                </div>
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">CDS range: </dt>
+                  <dd className="inline">
+                    {scenario.reference.cdsStart}..{scenario.reference.cdsEnd}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="inline font-sans font-semibold text-slate-700">Strand: </dt>
+                  <dd className="inline">{scenario.reference.strandConvention}</dd>
+                </div>
+                <div className="sm:col-span-2 pt-1 font-sans">
+                  <a
+                    href={scenario.reference.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
+                  >
+                    View {scenario.reference.transcriptAccession} on NCBI
+                  </a>
+                </div>
+              </dl>
+            </details>
+
             <div className="pt-1 flex flex-wrap items-center gap-2">
               <div className="text-xs md:text-sm font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 inline-block px-3 py-1 rounded-full">
                 {scenario.goal.type === 'Sandbox' ? (
@@ -97,7 +147,8 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
                 <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600 bg-slate-100 px-3 py-1 rounded-full">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                   <span>
-                    Saved locally · {progress.completionCount}{' '}
+                    {isSessionOnly ? 'Session only' : 'Saved locally'} ·{' '}
+                    {progress.completionCount}{' '}
                     {progress.completionCount === 1 ? 'win' : 'wins'}
                   </span>
 
@@ -162,7 +213,7 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
                 <h3 className="text-emerald-400 text-xs font-medium mb-2">
                   Wild Type (Reference)
                 </h3>
-                <BubbleChain chain={analysis.wtChain} />
+                <BubbleChain chainId="wt" chain={analysis.wtChain} />
               </div>
 
               <div>
@@ -170,6 +221,7 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
                   Mutant (Current)
                 </h3>
                 <BubbleChain
+                  chainId="mut"
                   chain={analysis.mutChain}
                   mutatedCodons={mutatedCodons}
                   truncatedCodonCount={analysis.truncatedCodonCount}
@@ -182,6 +234,7 @@ export function LabWrapper({ scenario }: LabWrapperProps) {
             analysis={analysis}
             status={status}
             goalReason={goalReason}
+            isAnalyzing={isAnalyzing}
           />
         </div>
       </div>

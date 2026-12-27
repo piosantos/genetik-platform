@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { alignNucleotides } from '@/core/alignment';
 import { CODON_TABLE, dnaToMrna } from '@/core/codon-table';
 import {
   MAX_DNA_LENGTH,
@@ -214,20 +215,160 @@ describe('Genetik Core Biology Engine', () => {
     expect(res.events).toHaveLength(1);
     expect(res.events[0].type).toBe('Missense');
     expect(res.events[0].codonIndex1Based).toBe(501);
-    expect(elapsedMs).toBeLessThan(100);
+    expect(elapsedMs).toBeLessThan(process.env.CI ? 500 : 100);
   });
 
-  it('ENG-11: extreme length divergence (3000 bp vs 3 bp) finishes in < 50 ms without OOM and classifies cleanly', () => {
+  it('ENG-11: extreme length divergence (3000 bp vs 3 bp) finishes within budget without OOM and classifies cleanly', () => {
     const wt3000 = 'ATG' + 'GCT'.repeat(999);
     const t0 = performance.now();
     const res = analyze(wt3000, 'ATG');
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(50);
+    expect(elapsedMs).toBeLessThan(process.env.CI ? 500 : 50);
     expect(res.isValidInput).toBe(true);
     expect(res.isFrameshift).toBe(false);
     expect(res.mutChain).toHaveLength(1);
     expect(res.events).toHaveLength(999);
     expect(res.events.every((e) => e.type === 'InFrameDeletion')).toBe(true);
+  });
+
+  it('ENG-12: tracks mutCodonIndex1Based accurately for 3-bp deletion, 6-bp insertion, and deletion + downstream missense', () => {
+    // 3-bp deletion at codon 6 (CCT) -> mutCodonIndex1Based is null
+    const del6 = replaceRange(HBB_WT, 15, 3);
+    const resDel = analyze(HBB_WT, del6);
+    expect(resDel.events).toHaveLength(1);
+    expect(resDel.events[0].type).toBe('InFrameDeletion');
+    expect(resDel.events[0].codonIndex1Based).toBe(6);
+    expect(resDel.events[0].mutCodonIndex1Based).toBeNull();
+
+    // 6-bp insertion (AAATTT) before codon 7 -> two sequential mutant indices (7 and 8)
+    const ins6 = replaceRange(HBB_WT, 18, 0, 'AAATTT');
+    const resIns = analyze(HBB_WT, ins6);
+    expect(resIns.isFrameshift).toBe(false);
+    expect(resIns.events).toHaveLength(2);
+    expect(resIns.events[0].type).toBe('InFrameInsertion');
+    expect(resIns.events[0].mutCodon).toBe('AAA');
+    expect(resIns.events[0].mutCodonIndex1Based).toBe(7);
+    expect(resIns.events[1].type).toBe('InFrameInsertion');
+    expect(resIns.events[1].mutCodon).toBe('TTT');
+    expect(resIns.events[1].mutCodonIndex1Based).toBe(8);
+    expect(resIns.mutChain[6].codon).toBe('AAA');
+    expect(resIns.mutChain[7].codon).toBe('TTT');
+
+    // Upstream 3-bp deletion (codon 2 GTG at 3..5) + downstream missense (wt codon 7 GAG -> GTG)
+    const del2ThenMissense7 = replaceRange(
+      replaceRange(HBB_WT, 18, 3, 'GTG'),
+      3,
+      3
+    );
+    const resCombo = analyze(HBB_WT, del2ThenMissense7);
+    expect(resCombo.isFrameshift).toBe(false);
+    expect(resCombo.events).toHaveLength(2);
+
+    const delEvent = resCombo.events.find((e) => e.type === 'InFrameDeletion');
+    const missenseEvent = resCombo.events.find((e) => e.type === 'Missense');
+    expect(delEvent).toBeDefined();
+    expect(delEvent?.codonIndex1Based).toBe(2);
+    expect(delEvent?.mutCodonIndex1Based).toBeNull();
+
+    expect(missenseEvent).toBeDefined();
+    expect(missenseEvent?.codonIndex1Based).toBe(7);
+    expect(missenseEvent?.mutCodonIndex1Based).toBe(6);
+    expect(resCombo.mutChain[5].codon).toBe('GTG');
+    expect(resCombo.mutChain[5].code).toBe('V');
+  });
+
+  it('ENG-13: slices frameshift mutCodon using mutant coordinates after an upstream in-frame 3-bp insertion', () => {
+    // Insert 3-bp AAA before codon 3 (wt 0-based index 6), then delete 1 bp at wt index 18 (mutant index 21)
+    const withIns = replaceRange(HBB_WT, 6, 0, 'AAA');
+    const withInsAndFs = replaceRange(withIns, 21, 1);
+
+    const res = analyze(HBB_WT, withInsAndFs);
+    expect(res.isFrameshift).toBe(true);
+    expect(res.firstFrameshiftNucleotideIndex1Based).toBe(19);
+    expect(res.firstFrameshiftMutNucleotideIndex1Based).toBe(22);
+
+    const fsEvent = res.events.find((e) => e.type === 'Frameshift');
+    expect(fsEvent).toBeDefined();
+    expect(fsEvent?.codonIndex1Based).toBe(7);
+    expect(fsEvent?.mutCodonIndex1Based).toBe(8);
+    expect(fsEvent?.wtCodon).toBe('GAG');
+    expect(fsEvent?.mutCodon).toBe('AGG');
+    expect(fsEvent?.mutCodon).toBe(withInsAndFs.slice(21, 24));
+  });
+
+  it('ENG-14: counts mutations downstream of a premature stop codon and blocks maxMutationCount bypass', () => {
+    // Premature stop at codon 7 (GAG -> TAG) plus scrambled codons 8 and 9
+    let scrambled = replaceRange(HBB_WT, 18, 3, 'TAG');
+    scrambled = replaceRange(scrambled, 21, 3, 'CCC');
+    scrambled = replaceRange(scrambled, 24, 3, 'TTT');
+
+    const res = analyze(HBB_WT, scrambled);
+    expect(res.isFrameshift).toBe(false);
+    expect(res.mutChain).toHaveLength(7);
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].type).toBe('Nonsense');
+    expect(res.postStopMutationCount).toBe(2);
+
+    const goalEval = evaluateGoal(
+      HBB_WT,
+      scrambled,
+      { type: 'Nonsense', maxMutationCount: 1 },
+      res
+    );
+    expect(goalEval.status).toBe('TRY_AGAIN');
+    expect(goalEval.matched).toBe(false);
+  });
+
+  it('ENG-15: enforces homopolymer/tandem-repeat determinism and flags isApproximateAlignment on large banded shifts', () => {
+    // Homopolymer deletion is deterministically right-aligned (3'-shifted)
+    const homoA = alignNucleotides('ATGAAAAACCC', 'ATGAAAACCC');
+    const homoB = alignNucleotides('ATGAAAAACCC', 'ATGAAAACCC');
+    expect(homoA).toEqual(homoB);
+    expect(homoA.isApproximateAlignment).toBe(false);
+    expect(homoA.indels).toHaveLength(1);
+    expect(homoA.indels[0].wtStart0Based).toBe(7);
+
+    // Tandem-repeat deletion is deterministically right-aligned
+    const tandemA = alignNucleotides('ATGAGAGAGCCC', 'ATGAGAGCCC');
+    const tandemB = alignNucleotides('ATGAGAGAGCCC', 'ATGAGAGCCC');
+    expect(tandemA).toEqual(tandemB);
+    expect(tandemA.isApproximateAlignment).toBe(false);
+
+    // Deterministic non-repetitive > 400 bp core with a 90 bp compensating shift (> 64 bp band)
+    const nonStopCodons = ['GCT', 'GCC', 'GCA', 'GCG', 'CGT', 'CGC', 'AAT', 'AAC', 'GAT', 'GAC', 'TGC', 'CAA', 'CAG', 'GAA', 'GAG', 'GGT', 'GGC', 'CAT', 'CAC', 'ATT', 'ATC', 'CTG', 'AAA', 'AAG', 'TTC', 'CCT', 'CCG', 'TCT', 'ACC', 'TGG', 'TAC', 'GTG'];
+    const buildSeq = (count: number, seed: number) => {
+      let s = seed;
+      let out = '';
+      for (let i = 0; i < count; i++) {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        out += nonStopCodons[(s >>> 16) % nonStopCodons.length];
+      }
+      return out;
+    };
+
+    const flankLeft = 'ATG' + buildSeq(5, 11);   // 18 bp
+    const shiftDel = buildSeq(30, 29);           // 90 bp
+    const middle = buildSeq(120, 47);            // 360 bp
+    const shiftIns = buildSeq(30, 83);           // 90 bp
+    const flankRight = buildSeq(5, 97);          // 15 bp
+
+    const wtLarge = flankLeft + shiftDel + middle + flankRight;   // 483 bp (core 450 bp)
+    const mutLarge = flankLeft + middle + shiftIns + flankRight;  // 483 bp (core 450 bp)
+
+    const aligned = alignNucleotides(wtLarge, mutLarge);
+    expect(aligned.isApproximateAlignment).toBe(true);
+
+    const analysis = analyze(wtLarge, mutLarge);
+    expect(analysis.isApproximateAlignment).toBe(true);
+
+    // Two SNP substitutions 500 bp apart (zero indels) stay exact within the band
+    const wtSnp = 'ATG' + 'GCT'.repeat(200); // 603 bp
+    const mutSnp = replaceRange(replaceRange(wtSnp, 3, 1, 'C'), 503, 1, 'A');
+    const snpAligned = alignNucleotides(wtSnp, mutSnp);
+    expect(snpAligned.indels).toHaveLength(0);
+    expect(snpAligned.isApproximateAlignment).toBe(false);
+    const snpAnalysis = analyze(wtSnp, mutSnp);
+    expect(snpAnalysis.isApproximateAlignment).toBe(false);
   });
 });

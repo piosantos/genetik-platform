@@ -7,40 +7,46 @@ import { cn } from '@/lib/utils';
 
 interface BubbleChainProps {
   chain: AminoAcid[];
+  chainId?: string;
   mutatedCodons?: Set<number>;
   truncatedCodonCount?: number;
 }
 
 export function BubbleChain({
   chain,
+  chainId = 'chain',
   mutatedCodons,
   truncatedCodonCount = 0,
 }: BubbleChainProps) {
   const visible = chain.slice(0, 60); // Perf Cap
-  const [selectedAA, setSelectedAA] = useState<AminoAcid | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const selectedAA =
+    selectedIndex !== null && selectedIndex < visible.length
+      ? visible[selectedIndex]
+      : null;
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2 p-4 bg-slate-900/50 rounded-xl min-h-[100px]">
         <AnimatePresence mode="popLayout">
-          {visible.map((aa) => {
+          {visible.map((aa, idx) => {
             const isMutated = mutatedCodons?.has(aa.codonIndex1Based) ?? false;
-            const isSelected =
-              selectedAA?.codonIndex1Based === aa.codonIndex1Based &&
-              selectedAA?.codon === aa.codon;
+            const isSelected = selectedIndex === idx;
 
             return (
               <motion.button
-                key={`${aa.index}-${aa.codon}`}
+                key={aa.codonIndex1Based}
+                id={`bubbleChain-${chainId}-codon-${aa.codonIndex1Based}`}
                 type="button"
                 layout
                 initial={{ scale: 0, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0, opacity: 0 }}
                 transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-                onClick={() => setSelectedAA(aa)}
-                onFocus={() => setSelectedAA(aa)}
-                onMouseEnter={() => setSelectedAA(aa)}
+                onClick={() => setSelectedIndex(idx)}
+                onFocus={() => setSelectedIndex(idx)}
+                onMouseEnter={() => setSelectedIndex(idx)}
+                aria-pressed={isSelected}
                 aria-label={`Codon ${aa.codonIndex1Based}: DNA ${aa.codon}, mRNA ${aa.mrnaCodon}, ${aa.name} (${aa.code3}), ${aa.chemicalClass}${isMutated ? ', mutated' : ''}`}
                 className={cn(
                   'relative flex items-center justify-center w-10 h-10 font-bold text-white shadow-lg select-none transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900',
@@ -48,9 +54,7 @@ export function BubbleChain({
                     ? 'bg-emerald-500 rounded-full'
                     : aa.code === '_'
                       ? 'bg-rose-500 rounded-md'
-                      : aa.code === 'GAP'
-                        ? 'border-2 border-dashed border-slate-600 rounded-full'
-                        : 'bg-slate-700 rounded-full',
+                      : 'bg-slate-700 rounded-full',
                   isMutated && 'ring-2 ring-amber-400 ring-offset-2 ring-offset-slate-900',
                   isSelected && 'scale-110'
                 )}
@@ -83,7 +87,10 @@ export function BubbleChain({
       </div>
 
       {selectedAA && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700 text-xs text-slate-200 font-mono">
+        <div
+          aria-live="polite"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700 text-xs text-slate-200 font-mono"
+        >
           <span className="font-semibold text-emerald-300">
             Codon {selectedAA.codonIndex1Based}
           </span>

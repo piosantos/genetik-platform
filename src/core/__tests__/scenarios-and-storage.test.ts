@@ -8,7 +8,7 @@ function replaceRange(seq: string, start: number, deleteCount: number, insert = 
 }
 
 describe('Scenario Catalog & Local Storage Validation', () => {
-  it('CAT-01: every scenario has a valid slug, valid coding length, and unknown slugs return undefined', () => {
+  it('CAT-01: every scenario has a valid slug, valid coding length, verified biological reference provenance, and unknown slugs return undefined', () => {
     expect(SCENARIOS.length).toBeGreaterThanOrEqual(5);
 
     for (const scenario of SCENARIOS) {
@@ -16,6 +16,22 @@ describe('Scenario Catalog & Local Storage Validation', () => {
       expect(scenario.wildTypeDna.length).toBeGreaterThanOrEqual(3);
       expect(scenario.wildTypeDna.length % 3).toBe(0);
       expect(getScenarioById(scenario.id)).toEqual(scenario);
+
+      expect(scenario.reference).toBeDefined();
+      expect(scenario.reference.geneSymbol).toBe(scenario.geneSymbol);
+      expect(scenario.reference.organism).toBe('Homo sapiens');
+      expect(scenario.reference.transcriptAccession).toBe('NM_000518.5');
+      expect(scenario.reference.proteinAccession).toBe('NP_000509.1');
+      expect(scenario.reference.assembly).toBe('GRCh38');
+      expect(scenario.reference.genomicAccession).toBe('NC_000011.10');
+      expect(scenario.reference.sequenceType).toBe('CDS');
+      expect(scenario.reference.strandConvention).toBe('5-to-3-coding-strand');
+      expect(scenario.reference.cdsStart).toBe(1);
+      expect(scenario.reference.cdsEnd).toBe(scenario.wildTypeDna.length);
+      expect(scenario.reference.alignmentConvention.length).toBeGreaterThan(0);
+      expect(scenario.reference.sourceUrl).toBe(
+        'https://www.ncbi.nlm.nih.gov/nuccore/NM_000518.5'
+      );
     }
 
     expect(getScenarioById('unknown-slug')).toBeUndefined();

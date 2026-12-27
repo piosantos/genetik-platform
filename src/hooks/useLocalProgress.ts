@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { get, set, del } from 'idb-keyval';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { get, update, del } from 'idb-keyval';
 import { MAX_DNA_LENGTH, normalize } from '@/core/genetik-engine';
 import { ScenarioGoalType } from '@/core/goal-evaluator';
 import { SCENARIO_ID_PATTERN } from '@/data/scenarios';
@@ -143,12 +143,25 @@ export function useLocalProgress(scenarioId: string) {
   const [loaded, setLoaded] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const [isSessionOnly, setIsSessionOnly] = useState(false);
+
+  const mountedRef = useRef(true);
+  const activeScenarioRef = useRef(scenarioId);
+  activeScenarioRef.current = scenarioId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
     setLoaded(false);
     setStorageError(null);
     setStorageNotice(null);
+    setIsSessionOnly(false);
 
     if (!SCENARIO_ID_PATTERN.test(scenarioId)) {
       setProgress(null);
@@ -218,36 +231,48 @@ export function useLocalProgress(scenarioId: string) {
       };
 
       const key = getStorageKey(scenarioId);
+      const isStillCurrent = () =>
+        mountedRef.current && activeScenarioRef.current === scenarioId;
 
       try {
-        const rawExisting = await get<unknown>(key);
-        const existing = parseScenarioProgress(rawExisting, scenarioId);
+        let persisted: ScenarioProgress | null = null;
+        await update<unknown>(key, (rawExisting) => {
+          const existing = parseScenarioProgress(rawExisting, scenarioId);
+          const updated: ScenarioProgress = {
+            schemaVersion: 1,
+            scenarioId,
+            completed: true,
+            completionCount: (existing?.completionCount ?? 0) + 1,
+            lastCompletedAt: timestampUtc,
+            history: [attempt, ...(existing?.history ?? [])].slice(0, MAX_HISTORY),
+          };
+          persisted = updated;
+          return updated;
+        });
 
-        const updated: ScenarioProgress = {
-          schemaVersion: 1,
-          scenarioId,
-          completed: true,
-          completionCount: (existing?.completionCount ?? 0) + 1,
-          lastCompletedAt: timestampUtc,
-          history: [attempt, ...(existing?.history ?? [])].slice(0, MAX_HISTORY),
-        };
-
-        await set(key, updated);
-        setProgress(updated);
-        setStorageError(null);
-        setStorageNotice(null);
+        if (isStillCurrent()) {
+          if (persisted) {
+            setProgress(persisted);
+          }
+          setIsSessionOnly(false);
+          setStorageError(null);
+          setStorageNotice(null);
+        }
         return attempt;
       } catch (err) {
         console.warn('Unable to save local progress to IndexedDB:', err);
-        setProgress((prev) => ({
-          schemaVersion: 1,
-          scenarioId,
-          completed: true,
-          completionCount: (prev?.completionCount ?? 0) + 1,
-          lastCompletedAt: timestampUtc,
-          history: [attempt, ...(prev?.history ?? [])].slice(0, MAX_HISTORY),
-        }));
-        setStorageError('Local storage unavailable — progress kept for this session only.');
+        if (isStillCurrent()) {
+          setProgress((prev) => ({
+            schemaVersion: 1,
+            scenarioId,
+            completed: true,
+            completionCount: (prev?.completionCount ?? 0) + 1,
+            lastCompletedAt: timestampUtc,
+            history: [attempt, ...(prev?.history ?? [])].slice(0, MAX_HISTORY),
+          }));
+          setIsSessionOnly(true);
+          setStorageError('Local storage unavailable — progress kept for this session only.');
+        }
         return attempt;
       }
     },
@@ -255,21 +280,33 @@ export function useLocalProgress(scenarioId: string) {
   );
 
   const resetProgress = useCallback(async () => {
+    const isStillCurrent = () =>
+      mountedRef.current && activeScenarioRef.current === scenarioId;
+
     if (!SCENARIO_ID_PATTERN.test(scenarioId)) {
-      setProgress(null);
+      if (isStillCurrent()) {
+        setProgress(null);
+        setIsSessionOnly(false);
+      }
       return;
     }
 
     const key = getStorageKey(scenarioId);
     try {
       await del(key);
-      setProgress(null);
-      setStorageError(null);
-      setStorageNotice(null);
+      if (isStillCurrent()) {
+        setProgress(null);
+        setIsSessionOnly(false);
+        setStorageError(null);
+        setStorageNotice(null);
+      }
     } catch (err) {
       console.warn('Unable to clear local progress from IndexedDB:', err);
-      setProgress(null);
-      setStorageError('Local storage unavailable');
+      if (isStillCurrent()) {
+        setProgress(null);
+        setIsSessionOnly(false);
+        setStorageError('Local storage unavailable');
+      }
     }
   }, [scenarioId]);
 
@@ -278,6 +315,7 @@ export function useLocalProgress(scenarioId: string) {
     loaded,
     storageError,
     storageNotice,
+    isSessionOnly,
     recordVictory,
     resetProgress,
   };

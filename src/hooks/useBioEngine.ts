@@ -36,9 +36,9 @@ export function useBioEngine({
   const [dna, setDnaState] = useState(initialDna);
   const [debouncedDna, setDebouncedDna] = useState(initialDna);
   const [wasTruncated, setWasTruncated] = useState(false);
-  const [convertedUracilCount, setConvertedUracilCount] = useState(0);
 
   const hasVictoryTriggered = useRef(false);
+  const lastRecordedVictoryDnaRef = useRef<string | null>(null);
   const onVictoryRef = useRef(onVictory);
   onVictoryRef.current = onVictory;
 
@@ -48,8 +48,8 @@ export function useBioEngine({
     setDnaState(initialDna);
     setDebouncedDna(initialDna);
     setWasTruncated(false);
-    setConvertedUracilCount(0);
     hasVictoryTriggered.current = false;
+    lastRecordedVictoryDnaRef.current = null;
   }, [scenarioId, initialDna]);
 
   // Debounce analysis only for large sequences (> 300 chars)
@@ -73,15 +73,14 @@ export function useBioEngine({
     });
     setDnaState(sanitized.dna);
     setWasTruncated(sanitized.wasTruncated);
-    setConvertedUracilCount(sanitized.convertedUracilCount);
   }, []);
 
   const resetDna = useCallback(() => {
     setDnaState(wildTypeDna);
     setDebouncedDna(wildTypeDna);
     setWasTruncated(false);
-    setConvertedUracilCount(0);
     hasVictoryTriggered.current = false;
+    lastRecordedVictoryDnaRef.current = null;
   }, [wildTypeDna]);
 
   const resetVictoryLatch = useCallback(() => {
@@ -89,6 +88,7 @@ export function useBioEngine({
   }, []);
 
   const isScenarioSwitching = scenarioId !== activeScenarioId;
+  const isAnalyzing = !isScenarioSwitching && dna !== debouncedDna;
   const effectiveDna = isScenarioSwitching ? initialDna : debouncedDna;
 
   const analysis = useMemo(() => {
@@ -102,13 +102,22 @@ export function useBioEngine({
   const status: EngineStatus = goalEvaluation.status;
   const goalReason = goalEvaluation.reason;
 
-  // Victory Latch (fires once per session until resetDna or resetVictoryLatch)
+  // Victory Latch (fires once per session until resetDna, or exiting & re-entering VICTORY)
   useEffect(() => {
     if (isScenarioSwitching) return;
-    if (status === 'VICTORY' && !hasVictoryTriggered.current) {
+    if (status !== 'VICTORY') {
+      lastRecordedVictoryDnaRef.current = null;
+      return;
+    }
+    const normalizedEffectiveDna = normalize(effectiveDna);
+    if (
+      !hasVictoryTriggered.current &&
+      lastRecordedVictoryDnaRef.current !== normalizedEffectiveDna
+    ) {
       hasVictoryTriggered.current = true;
+      lastRecordedVictoryDnaRef.current = normalizedEffectiveDna;
       onVictoryRef.current?.({
-        finalDna: normalize(effectiveDna),
+        finalDna: normalizedEffectiveDna,
         goalType: goal.type,
       });
     }
@@ -124,6 +133,6 @@ export function useBioEngine({
     status,
     goalReason,
     wasTruncated,
-    convertedUracilCount,
+    isAnalyzing,
   };
 }

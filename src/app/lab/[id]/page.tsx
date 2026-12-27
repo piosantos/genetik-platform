@@ -1,5 +1,6 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { LabWrapper } from '@/components/lab/LabWrapper';
 import { SCENARIOS, getScenarioById } from '@/data/scenarios';
@@ -9,11 +10,26 @@ export function generateStaticParams() {
   return SCENARIOS.map((scenario) => ({ id: scenario.id }));
 }
 
-export default async function LabPage({ params }: { params: { id: string } }) {
-  if (params.id === 'sickle-cell-demo') {
-    redirect('/lab/sickle-cell-hbb');
+export function generateMetadata({
+  params,
+}: {
+  params: { id: string };
+}): Metadata {
+  const scenario = getScenarioById(params.id);
+  if (!scenario) {
+    return {
+      title: 'Scenario Not Found | Genetik Platform',
+      description: 'The requested genetics lab scenario could not be found.',
+    };
   }
 
+  return {
+    title: `${scenario.title} | Genetik Platform`,
+    description: scenario.description,
+  };
+}
+
+export default async function LabPage({ params }: { params: { id: string } }) {
   const scenario = getScenarioById(params.id);
   if (!scenario) {
     notFound();

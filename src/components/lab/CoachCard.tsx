@@ -1,12 +1,17 @@
 'use client';
 
+import { AlertTriangle } from 'lucide-react';
 import { AnalysisResult, MutationType } from '@/core/genetik-engine';
 import { EngineStatus } from '@/core/goal-evaluator';
 
 interface CoachCardProps {
-  analysis: Pick<AnalysisResult, 'isFrameshift' | 'events' | 'firstFrameshiftNucleotideIndex1Based'>;
+  analysis: Pick<
+    AnalysisResult,
+    'isFrameshift' | 'isApproximateAlignment' | 'events' | 'firstFrameshiftNucleotideIndex1Based'
+  >;
   status: EngineStatus;
   goalReason: string;
+  isAnalyzing?: boolean;
 }
 
 const MUTATION_META: Record<MutationType, { label: string; badgeClass: string }> = {
@@ -58,14 +63,38 @@ function getStatusBannerStyle(status: EngineStatus): string {
   }
 }
 
-export function CoachCard({ analysis, status, goalReason }: CoachCardProps) {
-  const { isFrameshift, events, firstFrameshiftNucleotideIndex1Based } = analysis;
+export function CoachCard({
+  analysis,
+  status,
+  goalReason,
+  isAnalyzing = false,
+}: CoachCardProps) {
+  const {
+    isFrameshift,
+    isApproximateAlignment,
+    events,
+    firstFrameshiftNucleotideIndex1Based,
+  } = analysis;
 
   return (
-    <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-      <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-        Analysis Coach
-      </h3>
+    <div
+      aria-busy={isAnalyzing}
+      className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+          Analysis Coach
+        </h3>
+        {isAnalyzing && (
+          <span
+            role="status"
+            aria-live="polite"
+            className="text-xs font-medium text-slate-500 animate-pulse"
+          >
+            Analyzing sequence…
+          </span>
+        )}
+      </div>
 
       <div
         aria-live="polite"
@@ -73,6 +102,19 @@ export function CoachCard({ analysis, status, goalReason }: CoachCardProps) {
       >
         {goalReason}
       </div>
+
+      {isApproximateAlignment && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+          <span>
+            Approximate alignment fallback is active for a large divergent edit.
+            Reported mutation positions may be imprecise.
+          </span>
+        </div>
+      )}
 
       <div className="space-y-2">
         {isFrameshift && (

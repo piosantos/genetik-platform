@@ -12,6 +12,8 @@ export interface NucleotideAlignment {
   indels: IndelEvent[];
   isFrameshift: boolean;
   firstFrameshiftNucleotideIndex1Based: number | null;
+  firstFrameshiftMutNucleotideIndex1Based: number | null;
+  isApproximateAlignment: boolean;
 }
 
 const MATCH = 2;
@@ -26,7 +28,22 @@ const STATE_M = 0;
 const STATE_D = 1;
 const STATE_I = 2;
 
-function runGotohDp(a: string, b: string, band: number): [string, string] {
+/**
+ * Banded Gotoh affine-gap global alignment.
+ *
+ * Deterministic tie-breaking convention:
+ * - Outer `alignNucleotides` trims the longest identical prefix first, then
+ *   longest identical suffix, which deterministically right-aligns (3'-shifts)
+ *   indels inside homopolymers and tandem repeats.
+ * - Inside DP transitions, strict `>` comparisons prefer extending an active
+ *   gap (`D` or `I`) over opening a new gap, and prefer `M > D > I` on equal
+ *   scores (including at the terminal cell `(n, m)`).
+ */
+function runGotohDp(
+  a: string,
+  b: string,
+  band: number
+): { alignedA: string; alignedB: string; touchedBandEdge: boolean; bestScore: number } {
   const n = a.length;
   const m = b.length;
   const width = 2 * band + 1;
@@ -144,6 +161,7 @@ function runGotohDp(a: string, b: string, band: number): [string, string] {
     state = STATE_D;
   }
   if (scoreI[endIdx] > bestEnd) {
+    bestEnd = scoreI[endIdx];
     state = STATE_I;
   }
 
@@ -151,9 +169,13 @@ function runGotohDp(a: string, b: string, band: number): [string, string] {
   const alignedBChars: string[] = [];
   let i = n;
   let j = m;
+  let touchedBandEdge = false;
 
   while (i > 0 || j > 0) {
     const col = j - i + band;
+    if (col === 0 || col === width - 1) {
+      touchedBandEdge = true;
+    }
     const idx = i * width + col;
 
     if (state === STATE_M) {
@@ -181,7 +203,12 @@ function runGotohDp(a: string, b: string, band: number): [string, string] {
   alignedAChars.reverse();
   alignedBChars.reverse();
 
-  return [alignedAChars.join(''), alignedBChars.join('')];
+  return {
+    alignedA: alignedAChars.join(''),
+    alignedB: alignedBChars.join(''),
+    touchedBandEdge,
+    bestScore: bestEnd,
+  };
 }
 
 function alignLinearFallback(wtCore: string, mutCore: string): [string, string] {
@@ -208,6 +235,8 @@ export function alignNucleotides(wt: string, mut: string): NucleotideAlignment {
       indels: [],
       isFrameshift: false,
       firstFrameshiftNucleotideIndex1Based: null,
+      firstFrameshiftMutNucleotideIndex1Based: null,
+      isApproximateAlignment: false,
     };
   }
 
@@ -227,6 +256,8 @@ export function alignNucleotides(wt: string, mut: string): NucleotideAlignment {
       ],
       isFrameshift,
       firstFrameshiftNucleotideIndex1Based: isFrameshift ? 1 : null,
+      firstFrameshiftMutNucleotideIndex1Based: isFrameshift ? 1 : null,
+      isApproximateAlignment: false,
     };
   }
 
@@ -246,6 +277,8 @@ export function alignNucleotides(wt: string, mut: string): NucleotideAlignment {
       ],
       isFrameshift,
       firstFrameshiftNucleotideIndex1Based: isFrameshift ? 1 : null,
+      firstFrameshiftMutNucleotideIndex1Based: isFrameshift ? 1 : null,
+      isApproximateAlignment: false,
     };
   }
 
@@ -273,39 +306,65 @@ export function alignNucleotides(wt: string, mut: string): NucleotideAlignment {
   if (wtCore.length === 0) {
     const alignedWt = prefix + '-'.repeat(mutCore.length) + suffix;
     const alignedMut = prefix + mutCore + suffix;
-    return summarizeAlignment(alignedWt, alignedMut);
+    return summarizeAlignment(alignedWt, alignedMut, false);
   }
 
   if (mutCore.length === 0) {
     const alignedWt = prefix + wtCore + suffix;
     const alignedMut = prefix + '-'.repeat(wtCore.length) + suffix;
-    return summarizeAlignment(alignedWt, alignedMut);
+    return summarizeAlignment(alignedWt, alignedMut, false);
   }
 
   const coreN = wtCore.length;
   const coreM = mutCore.length;
   const maxCoreLen = Math.max(coreN, coreM);
-  const band = maxCoreLen > 400 ? Math.max(64, Math.abs(coreN - coreM) + 32) : maxCoreLen;
+  const isBanded = maxCoreLen > 400;
+  const band = isBanded ? Math.max(64, Math.abs(coreN - coreM) + 32) : maxCoreLen;
   const width = 2 * band + 1;
   const rows = coreN + 1;
 
   let alignedWtCore: string;
   let alignedMutCore: string;
+  let isApproximateAlignment = false;
+
+  const minOutsideGapBases = 2 * band - Math.abs(coreN - coreM);
+  const maxOutsideMatches = maxCoreLen - band;
+  const outsideBandUpperBound =
+    maxOutsideMatches * MATCH + 2 * GAP_OPEN + minOutsideGapBases * GAP_EXTEND;
 
   if (rows * width <= MAX_DP_CELLS) {
-    [alignedWtCore, alignedMutCore] = runGotohDp(wtCore, mutCore, band);
+    const dp = runGotohDp(wtCore, mutCore, band);
+    alignedWtCore = dp.alignedA;
+    alignedMutCore = dp.alignedB;
+    isApproximateAlignment =
+      isBanded &&
+      band < maxCoreLen &&
+      (dp.touchedBandEdge || dp.bestScore <= outsideBandUpperBound);
   } else if (coreN > coreM && (coreM + 1) * width <= MAX_DP_CELLS) {
-    const [swappedMut, swappedWt] = runGotohDp(mutCore, wtCore, band);
-    alignedWtCore = swappedWt;
-    alignedMutCore = swappedMut;
+    const dp = runGotohDp(mutCore, wtCore, band);
+    alignedWtCore = dp.alignedB;
+    alignedMutCore = dp.alignedA;
+    isApproximateAlignment =
+      isBanded &&
+      band < maxCoreLen &&
+      (dp.touchedBandEdge || dp.bestScore <= outsideBandUpperBound);
   } else {
     [alignedWtCore, alignedMutCore] = alignLinearFallback(wtCore, mutCore);
+    isApproximateAlignment = true;
   }
 
-  return summarizeAlignment(prefix + alignedWtCore + suffix, prefix + alignedMutCore + suffix);
+  return summarizeAlignment(
+    prefix + alignedWtCore + suffix,
+    prefix + alignedMutCore + suffix,
+    isApproximateAlignment
+  );
 }
 
-function summarizeAlignment(alignedWt: string, alignedMut: string): NucleotideAlignment {
+function summarizeAlignment(
+  alignedWt: string,
+  alignedMut: string,
+  isApproximateAlignment: boolean
+): NucleotideAlignment {
   const indels: IndelEvent[] = [];
   let wtPos = 0;
   let mutPos = 0;
@@ -313,6 +372,7 @@ function summarizeAlignment(alignedWt: string, alignedMut: string): NucleotideAl
   let cumulativeDeletions = 0;
   let isFrameshift = false;
   let firstFrameshiftNucleotideIndex1Based: number | null = null;
+  let firstFrameshiftMutNucleotideIndex1Based: number | null = null;
 
   const len = alignedWt.length;
   let k = 0;
@@ -340,6 +400,7 @@ function summarizeAlignment(alignedWt: string, alignedMut: string): NucleotideAl
       if (netOffset % 3 !== 0 && !isFrameshift) {
         isFrameshift = true;
         firstFrameshiftNucleotideIndex1Based = wtStart0Based + 1;
+        firstFrameshiftMutNucleotideIndex1Based = mutStart0Based + 1;
       }
     } else if (alignedWt[k] === '-') {
       const wtStart0Based = wtPos;
@@ -363,6 +424,7 @@ function summarizeAlignment(alignedWt: string, alignedMut: string): NucleotideAl
       if (netOffset % 3 !== 0 && !isFrameshift) {
         isFrameshift = true;
         firstFrameshiftNucleotideIndex1Based = wtStart0Based + 1;
+        firstFrameshiftMutNucleotideIndex1Based = mutStart0Based + 1;
       }
     } else {
       wtPos++;
@@ -377,5 +439,7 @@ function summarizeAlignment(alignedWt: string, alignedMut: string): NucleotideAl
     indels,
     isFrameshift,
     firstFrameshiftNucleotideIndex1Based,
+    firstFrameshiftMutNucleotideIndex1Based,
+    isApproximateAlignment,
   };
 }
